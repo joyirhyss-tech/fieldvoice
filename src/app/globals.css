@@ -481,6 +481,15 @@ button, [role="button"], a, select, input[type="checkbox"], input[type="radio"] 
   animation: slide-left 0.25s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+@keyframes slide-in-left {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+.animate-slide-in-left {
+  animation: slide-in-left 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
 /* Fade-in for workspace content transitions */
 @keyframes fade-in {
   from { opacity: 0; transform: translateY(8px); }

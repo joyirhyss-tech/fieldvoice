@@ -36,6 +36,7 @@ import VoiceStewardDashboard from '@/components/VoiceStewardDashboard';
 import GettingStartedCard from '@/components/GettingStartedCard';
 import PeopleClusterIcon from '@/components/PeopleClusterIcon';
 import DemoInfoTip from '@/components/DemoInfoTip';
+import AboutPanel from '@/components/AboutPanel';
 import { synthesizeActions, getActionsForRole } from '@/lib/synthesis';
 import { getDocumentContentByCategory } from '@/lib/useDocumentStore';
 import {
@@ -105,6 +106,7 @@ export default function Home() {
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [concernsExpanded, setConcernsExpanded] = useState(false);
   const [metricsRevealed, setMetricsRevealed] = useState(false);
   const [surveyAccepted, setSurveyAccepted] = useState(false);
@@ -364,6 +366,22 @@ export default function Home() {
             </div>
             <h1 className="text-sm font-bold text-text-primary">{t('app.name')}</h1>
           </button>
+          {demoMode && (
+            <span
+              onClick={() => setAboutOpen(true)}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setAboutOpen(true); } }}
+              className="text-gold-400/60 hover:text-gold-400 transition-colors cursor-pointer p-0.5"
+              aria-label="About FieldVoices"
+              role="button"
+              tabIndex={0}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="16" x2="12" y2="12" />
+                <line x1="12" y1="8" x2="12.01" y2="8" />
+              </svg>
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2 md:gap-3">
@@ -1186,6 +1204,9 @@ export default function Home() {
 
       {/* Settings panel overlay */}
       <SetupPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+      {/* About panel overlay — demo only */}
+      <AboutPanel open={aboutOpen} onClose={() => setAboutOpen(false)} />
 
     </div>
   );
