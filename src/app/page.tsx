@@ -573,6 +573,21 @@ export default function Home() {
                 questions={activePushedSurvey?.draft.questions || []}
                 answeredCount={0}
                 method={surveyMethod}
+                campaignId={activePushedSurvey?.id}
+                onSurveyComplete={async () => {
+                  // Trigger theme extraction after survey completion (production only)
+                  if (!demoMode && activePushedSurvey?.id) {
+                    try {
+                      await fetch('/api/extract-themes', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ campaignId: activePushedSurvey.id }),
+                      });
+                    } catch (err) {
+                      console.error('[Home] Theme extraction failed:', err);
+                    }
+                  }
+                }}
               />
             )}
 

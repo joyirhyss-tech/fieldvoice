@@ -1,8 +1,11 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { SurveyQuestion } from '@/lib/types';
 import { useVoiceRecording } from '@/lib/useVoiceRecording';
+import { createClient } from '@/lib/supabase/client';
+import { insertSurveyResponse, SurveyResponsePayload } from '@/lib/supabase/mutations';
+import { isDemoMode } from '@/lib/demo-data';
 
 interface SurveyResponsePanelProps {
   surveyTitle: string;
@@ -10,6 +13,9 @@ interface SurveyResponsePanelProps {
   questions: SurveyQuestion[];
   answeredCount: number;
   method: string;
+  campaignId?: string;
+  onResponseSaved?: (questionId: string) => void;
+  onSurveyComplete?: () => void;
 }
 
 type ResponsePhase = 'question' | 'follow-up' | 'anything-else' | 'complete';
@@ -22,6 +28,9 @@ export default function SurveyResponsePanel({
   questions,
   answeredCount,
   method,
+  campaignId,
+  onResponseSaved,
+  onSurveyComplete,
 }: SurveyResponsePanelProps) {
   const includedQuestions = questions.filter((q) => q.included);
   const totalQuestions = includedQuestions.length;
@@ -31,7 +40,11 @@ export default function SurveyResponsePanel({
   const [followUpResponse, setFollowUpResponse] = useState('');
   const [anythingElse, setAnythingElse] = useState('');
   const [allDone, setAllDone] = useState(false);
+  const [saving, setSaving] = useState(false);
   const voice = useVoiceRecording();
+
+  // Hold the main response while collecting follow-up and anything-else
+  const pendingResponse = useRef('');
 
   const currentQuestion = includedQuestions[currentIndex] || null;
 
@@ -41,7 +54,36 @@ export default function SurveyResponsePanel({
     return `${m}:${s.toString().padStart(2, '0')}`;
   };
 
+  // Save the complete response (main + follow-up + anything-else) to Supabase
+  const saveResponse = async (mainResp: string, followUp: string, extra: string) => {
+    if (!campaignId || !currentQuestion || isDemoMode()) return;
+
+    setSaving(true);
+    try {
+      const supabase = createClient();
+      const payload: SurveyResponsePayload = {
+        campaignId,
+        questionId: currentQuestion.id,
+        questionType: currentQuestion.type,
+        response: mainResp,
+        followUpResponse: followUp || undefined,
+        anythingElse: extra || undefined,
+        voiceUrl: voice.audioUrl || undefined,
+        method,
+      };
+      const ok = await insertSurveyResponse(supabase, payload);
+      if (ok) {
+        onResponseSaved?.(currentQuestion.id);
+      }
+    } catch (err) {
+      console.error('[SurveyResponsePanel] save failed:', err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSubmitResponse = () => {
+    pendingResponse.current = response;
     setPhase('follow-up');
     setResponse('');
     voice.clearRecording();
@@ -49,11 +91,11 @@ export default function SurveyResponsePanel({
 
   const handleSubmitFollowUp = () => {
     setPhase('anything-else');
-    setFollowUpResponse('');
     voice.clearRecording();
   };
 
   const handleSkipFollowUp = () => {
+    setFollowUpResponse('');
     setPhase('anything-else');
   };
 
@@ -62,20 +104,26 @@ export default function SurveyResponsePanel({
   };
 
   const handleSkipAnythingElse = () => {
+    setAnythingElse('');
     moveToNext();
   };
 
-  const moveToNext = () => {
+  const moveToNext = async () => {
+    // Save the complete response for this question
+    await saveResponse(pendingResponse.current, followUpResponse, anythingElse);
+
     const nextIndex = currentIndex + 1;
     if (nextIndex >= totalQuestions) {
       setAllDone(true);
       setPhase('complete');
+      onSurveyComplete?.();
     } else {
       setCurrentIndex(nextIndex);
       setPhase('question');
       setResponse('');
       setFollowUpResponse('');
       setAnythingElse('');
+      pendingResponse.current = '';
       voice.clearRecording();
     }
   };
@@ -343,10 +391,10 @@ export default function SurveyResponsePanel({
           <div className="flex justify-end">
             <button
               onClick={handleSubmitResponse}
-              disabled={!response.trim()}
+              disabled={!response.trim() || saving}
               className="btn-gold px-6 py-2.5 rounded-lg text-sm disabled:opacity-30 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none"
             >
-              Continue
+              {saving ? 'Saving...' : 'Continue'}
             </button>
           </div>
         </div>
@@ -422,10 +470,10 @@ export default function SurveyResponsePanel({
             </button>
             <button
               onClick={handleSubmitFollowUp}
-              disabled={!followUpResponse.trim()}
+              disabled={!followUpResponse.trim() || saving}
               className="btn-gold px-6 py-2.5 rounded-lg text-sm disabled:opacity-30 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none"
             >
-              Continue
+              {saving ? 'Saving...' : 'Continue'}
             </button>
           </div>
         </div>
@@ -495,16 +543,17 @@ export default function SurveyResponsePanel({
           <div className="flex justify-between">
             <button
               onClick={handleSkipAnythingElse}
+              disabled={saving}
               className="px-4 py-2 text-sm text-text-muted hover:text-text-secondary transition-colors"
             >
               Nothing more — submit
             </button>
             <button
               onClick={handleSubmitAnythingElse}
-              disabled={!anythingElse.trim()}
+              disabled={!anythingElse.trim() || saving}
               className="btn-gold px-6 py-2.5 rounded-lg text-sm disabled:opacity-30 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none"
             >
-              Submit & continue
+              {saving ? 'Saving...' : 'Submit & continue'}
             </button>
           </div>
         </div>

@@ -4,6 +4,9 @@ import { useState } from 'react';
 import { CampaignDraft, PushedSurvey } from '@/lib/types';
 import { generateShareCode, buildShareUrl } from '@/lib/share';
 import { readDocumentsFromStorage } from '@/lib/useDocumentStore';
+import { createClient } from '@/lib/supabase/client';
+import { insertCampaign, insertSurveyQuestions } from '@/lib/supabase/mutations';
+import { isDemoMode } from '@/lib/demo-data';
 
 interface PushPanelProps {
   draft: CampaignDraft;
@@ -54,6 +57,7 @@ export default function PushPanel({ draft, pushed, onPush, onBack }: PushPanelPr
   const [shareCode, setShareCode] = useState<string | null>(null);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState<'link' | 'code' | null>(null);
+  const [pushing, setPushing] = useState(false);
 
   const includedQuestions = draft.questions.filter((q) => q.included).length;
 
@@ -86,14 +90,32 @@ export default function PushPanel({ draft, pushed, onPush, onBack }: PushPanelPr
     draft.windowEnd &&
     includedQuestions > 0;
 
-  const handlePush = () => {
+  const handlePush = async () => {
+    setPushing(true);
+
+    let campaignId = `ps-${Date.now()}`;
+
+    // Persist to Supabase in production mode
+    if (!isDemoMode()) {
+      try {
+        const supabase = createClient();
+        const dbId = await insertCampaign(supabase, draft, null, null);
+        if (dbId) {
+          campaignId = dbId;
+          await insertSurveyQuestions(supabase, dbId, draft.questions);
+        }
+      } catch (err) {
+        console.error('[PushPanel] Supabase insert failed, using local ID:', err);
+      }
+    }
+
     const code = generateShareCode();
     const url = buildShareUrl(code);
     setShareCode(code);
     setShareUrl(url);
 
     const pushedSurvey: PushedSurvey = {
-      id: `ps-${Date.now()}`,
+      id: campaignId,
       draft,
       shareCode: code,
       shareUrl: url,
@@ -103,6 +125,7 @@ export default function PushPanel({ draft, pushed, onPush, onBack }: PushPanelPr
     };
 
     onPush(pushedSurvey);
+    setPushing(false);
   };
 
   const handleCopy = async (text: string, type: 'link' | 'code') => {
@@ -143,42 +166,51 @@ export default function PushPanel({ draft, pushed, onPush, onBack }: PushPanelPr
         </div>
 
         {/* Distribution card */}
-        {shareCode && shareUrl && (
+        {shareCode && (
           <div className="card-surface p-5 max-w-md mx-auto">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-gold-400 mb-4 text-center">
               Share This Survey
             </h3>
 
             {/* Share URL */}
-            <div className="mb-4">
-              <label className="block text-xs font-semibold uppercase tracking-wider text-text-muted mb-1.5">
-                Survey Link
-              </label>
-              <div className="flex items-center gap-2">
-                <div className="flex-1 px-3 py-2 rounded-lg bg-navy-800 border border-border-subtle text-xs text-text-primary font-mono truncate">
-                  {shareUrl}
+            {shareUrl ? (
+              <div className="mb-4">
+                <label className="block text-xs font-semibold uppercase tracking-wider text-text-muted mb-1.5">
+                  Survey Link
+                </label>
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 px-3 py-2 rounded-lg bg-navy-800 border border-border-subtle text-xs text-text-primary font-mono truncate">
+                    {shareUrl}
+                  </div>
+                  <button
+                    onClick={() => handleCopy(shareUrl, 'link')}
+                    className={`px-3 py-2 rounded-lg text-xs font-medium transition-all flex-shrink-0 ${
+                      copied === 'link'
+                        ? 'bg-accent-sage/20 text-accent-sage border border-accent-sage/30'
+                        : 'btn-gold'
+                    }`}
+                  >
+                    {copied === 'link' ? (
+                      <span className="flex items-center gap-1">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <path d="M5 12l5 5L20 7" />
+                        </svg>
+                        Copied
+                      </span>
+                    ) : (
+                      'Copy Link'
+                    )}
+                  </button>
                 </div>
-                <button
-                  onClick={() => handleCopy(shareUrl, 'link')}
-                  className={`px-3 py-2 rounded-lg text-xs font-medium transition-all flex-shrink-0 ${
-                    copied === 'link'
-                      ? 'bg-accent-sage/20 text-accent-sage border border-accent-sage/30'
-                      : 'btn-gold'
-                  }`}
-                >
-                  {copied === 'link' ? (
-                    <span className="flex items-center gap-1">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <path d="M5 12l5 5L20 7" />
-                      </svg>
-                      Copied
-                    </span>
-                  ) : (
-                    'Copy Link'
-                  )}
-                </button>
               </div>
-            </div>
+            ) : (
+              <div className="mb-4 rounded-lg p-3 border border-gold-500/30 bg-gold-500/5">
+                <p className="text-xs text-text-secondary leading-relaxed">
+                  Share links are disabled until `NEXT_PUBLIC_SURVEY_RESPONSE_BASE_URL` is configured.
+                  Use the share code below for distribution for now.
+                </p>
+              </div>
+            )}
 
             {/* Share Code */}
             <div className="mb-4">
@@ -205,7 +237,7 @@ export default function PushPanel({ draft, pushed, onPush, onBack }: PushPanelPr
             {/* Distribution guidance */}
             <div className="rounded-lg p-3 bg-navy-700/30 border border-border-subtle">
               <p className="text-xs text-text-muted leading-relaxed max-w-[52ch]">
-                <strong className="text-text-secondary">How to distribute:</strong> Share the link via email, text, or Slack. Participants can also enter the code at the FieldVoices homepage. All responses are anonymized.
+                <strong className="text-text-secondary">How to distribute:</strong> Use the share code across email, text, or Slack. If link distribution is configured, share the generated URL as well. All responses are anonymized.
               </p>
             </div>
           </div>
@@ -312,10 +344,10 @@ export default function PushPanel({ draft, pushed, onPush, onBack }: PushPanelPr
         </button>
         <button
           onClick={handlePush}
-          disabled={!valid}
+          disabled={!valid || pushing}
           className="px-6 py-2.5 text-sm font-semibold rounded-lg transition-all disabled:opacity-30 disabled:cursor-not-allowed bg-accent-sage text-white hover:bg-accent-sage/90 shadow-[0_2px_8px_rgba(92,184,139,0.25)]"
         >
-          Push survey
+          {pushing ? 'Pushing...' : 'Push survey'}
         </button>
       </div>
     </div>

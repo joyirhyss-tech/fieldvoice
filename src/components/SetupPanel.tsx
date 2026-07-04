@@ -27,8 +27,13 @@ const SLOT_CATEGORY_MAP: Record<string, AgencyDocCategory> = {
 };
 
 export default function SetupPanel({ open, onClose }: SetupPanelProps) {
-  const { documents, addDocument, getByCategory } = useDocumentStore();
+  const { addDocument, getByCategory } = useDocumentStore();
   const [activeTab, setActiveTab] = useState<'documents' | 'roles' | 'connection'>('documents');
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+
+  const allowPlaceholderUploads =
+    process.env.NODE_ENV !== 'production' ||
+    process.env.NEXT_PUBLIC_ALLOW_PLACEHOLDER_UPLOADS === 'true';
 
   // Build upload slots from document store state
   const uploads: UploadSlot[] = [
@@ -43,11 +48,16 @@ export default function SetupPanel({ open, onClose }: SetupPanelProps) {
   const [agencyContext, setAgencyContext] = useState('');
 
   const handleUpload = (key: string) => {
+    if (!allowPlaceholderUploads) {
+      setUploadNotice('Document upload indexing is disabled in production until a parser/storage pipeline is configured.');
+      return;
+    }
+
     const slot = uploads.find((u) => u.key === key);
     if (!slot) return;
     const category = SLOT_CATEGORY_MAP[key] || (key as AgencyDocCategory);
-    // In demo/real mode, this would parse file content.
-    // For now, persist a placeholder document to the store.
+
+    // Temporary behavior for non-production demos: stores metadata-only placeholder content.
     addDocument({
       category,
       label: slot.label,
@@ -55,6 +65,8 @@ export default function SetupPanel({ open, onClose }: SetupPanelProps) {
       content: '',
       uploadedAt: new Date().toISOString(),
     });
+
+    setUploadNotice('Saved placeholder document metadata (non-production mode).');
   };
 
   // Escape key to close
@@ -117,6 +129,21 @@ export default function SetupPanel({ open, onClose }: SetupPanelProps) {
         <div className="p-6">
           {activeTab === 'documents' && (
             <div className="space-y-4">
+              {!allowPlaceholderUploads && (
+                <div className="card-surface p-4 border border-gold-500/40 bg-gold-500/5">
+                  <p className="text-xs text-text-secondary">
+                    Upload indexing is intentionally disabled in production. Configure a real parser/storage pipeline,
+                    then enable uploads explicitly with `NEXT_PUBLIC_ALLOW_PLACEHOLDER_UPLOADS=true` only if needed.
+                  </p>
+                </div>
+              )}
+
+              {uploadNotice && (
+                <div className="card-surface p-3 border border-border-subtle">
+                  <p className="text-xs text-text-muted">{uploadNotice}</p>
+                </div>
+              )}
+
               {/* Agency context */}
               <div className="card-surface p-4 mb-6">
                 <label className="block text-xs font-semibold uppercase tracking-wider text-text-muted mb-2">
@@ -153,13 +180,16 @@ export default function SetupPanel({ open, onClose }: SetupPanelProps) {
                       </div>
                       <button
                         onClick={() => handleUpload(slot.key)}
+                        disabled={!allowPlaceholderUploads}
                         className={`ml-3 px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex-shrink-0 ${
-                          slot.file
-                            ? 'bg-accent-sage-light text-accent-sage border border-accent-sage/20'
-                            : 'btn-navy'
+                          !allowPlaceholderUploads
+                            ? 'border border-border-subtle bg-navy-800 text-text-muted/60 cursor-not-allowed'
+                            : slot.file
+                              ? 'bg-accent-sage-light text-accent-sage border border-accent-sage/20'
+                              : 'btn-navy'
                         }`}
                       >
-                        {slot.file ? 'Uploaded' : 'Upload'}
+                        {!allowPlaceholderUploads ? 'Disabled' : slot.file ? 'Uploaded' : 'Upload'}
                       </button>
                     </div>
                     {slot.file && (

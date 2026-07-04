@@ -328,7 +328,7 @@ export interface PushedSurvey {
   id: string;
   draft: CampaignDraft;
   shareCode: string;             // 6-char alphanumeric code
-  shareUrl: string;              // constructed share URL
+  shareUrl: string | null;       // constructed share URL (nullable when response route is not configured)
   pushedAt: string;
   pushedBy: string;
   status: 'active' | 'completed' | 'paused';

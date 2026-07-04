@@ -4,6 +4,9 @@ import { useState } from 'react';
 import { BeHeardRequest, BeHeardStatusUpdate } from '@/lib/types';
 import { useVoiceRecording } from '@/lib/useVoiceRecording';
 import { scoreSubmission } from '@/lib/scoring';
+import { createClient } from '@/lib/supabase/client';
+import { insertBeHeardRequest } from '@/lib/supabase/mutations';
+import { isDemoMode } from '@/lib/demo-data';
 
 const ROUTE_INFO = [
   { range: '0–39', label: 'Director of Programs', color: 'text-text-secondary' },
@@ -23,11 +26,14 @@ export default function BeHeardPanel({ demoMode, demoSubmissions, demoStatuses }
   const [submitted, setSubmitted] = useState(false);
   const [showTracker, setShowTracker] = useState(demoMode || false);
   const [submissions, setSubmissions] = useState<BeHeardRequest[]>(demoMode ? (demoSubmissions || []) : []);
+  const [submitting, setSubmitting] = useState(false);
   const statuses: BeHeardStatusUpdate[] = demoMode ? (demoStatuses || []) : [];
   const voice = useVoiceRecording();
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!content.trim()) return;
+    setSubmitting(true);
+
     const { score, routedTo } = scoreSubmission(content.trim());
     const newSubmission: BeHeardRequest = {
       id: `bh-${Date.now()}`,
@@ -38,8 +44,23 @@ export default function BeHeardPanel({ demoMode, demoSubmissions, demoStatuses }
       status: 'pending',
       createdAt: new Date().toISOString().split('T')[0],
     };
+
+    // Persist to Supabase in production mode
+    if (!isDemoMode()) {
+      try {
+        const supabase = createClient();
+        const dbId = await insertBeHeardRequest(supabase, content.trim(), score, null);
+        if (dbId) {
+          newSubmission.id = dbId;
+        }
+      } catch (err) {
+        console.error('[BeHeardPanel] Supabase insert failed:', err);
+      }
+    }
+
     setSubmissions((prev) => [newSubmission, ...prev]);
     setSubmitted(true);
+    setSubmitting(false);
   };
 
   if (submitted) {
@@ -247,10 +268,10 @@ export default function BeHeardPanel({ demoMode, demoSubmissions, demoStatuses }
         </button>
         <button
           onClick={handleSubmit}
-          disabled={!content.trim()}
+          disabled={!content.trim() || submitting}
           className="btn-gold px-6 py-2.5 rounded-lg text-sm disabled:opacity-30 disabled:cursor-not-allowed disabled:transform-none disabled:shadow-none"
         >
-          Submit
+          {submitting ? 'Submitting...' : 'Submit'}
         </button>
       </div>
     </div>

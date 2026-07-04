@@ -4,8 +4,9 @@ interface GenerateRequest {
   intention: string;
   objective: string;
   agencyContext?: string;
-  llmProvider: 'anthropic' | 'openai';
-  llmApiKey: string;
+  // Legacy: client-provided keys still accepted as fallback
+  llmProvider?: 'anthropic' | 'openai';
+  llmApiKey?: string;
 }
 
 const SYSTEM_PROMPT = `You are a survey design expert for mission-driven organizations (nonprofits, social services, government agencies). Your job is to generate thoughtful, trauma-informed survey questions that surface real voices from the field.
@@ -86,7 +87,7 @@ async function callOpenAI(apiKey: string, userPrompt: string): Promise<string> {
 export async function POST(request: NextRequest) {
   try {
     const body: GenerateRequest = await request.json();
-    const { intention, objective, agencyContext, llmProvider, llmApiKey } = body;
+    const { intention, objective, agencyContext } = body;
 
     if (!intention || !objective) {
       return NextResponse.json(
@@ -95,10 +96,27 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!llmProvider || !llmApiKey) {
+    // Resolve API key: server env var takes priority, then client-provided fallback
+    const serverAnthropicKey = process.env.ANTHROPIC_API_KEY;
+    const serverOpenAIKey = process.env.OPENAI_API_KEY;
+
+    let provider: 'anthropic' | 'openai';
+    let apiKey: string;
+
+    if (serverAnthropicKey) {
+      provider = 'anthropic';
+      apiKey = serverAnthropicKey;
+    } else if (serverOpenAIKey) {
+      provider = 'openai';
+      apiKey = serverOpenAIKey;
+    } else if (body.llmApiKey && body.llmProvider) {
+      // Fallback: client-provided key (legacy / dev mode)
+      provider = body.llmProvider;
+      apiKey = body.llmApiKey;
+    } else {
       return NextResponse.json(
-        { error: 'LLM provider and API key are required' },
-        { status: 400 },
+        { error: 'AI is not configured. Please contact support.' },
+        { status: 503 },
       );
     }
 
@@ -112,10 +130,10 @@ export async function POST(request: NextRequest) {
 
     let rawResponse: string;
 
-    if (llmProvider === 'anthropic') {
-      rawResponse = await callAnthropic(llmApiKey, userPrompt);
+    if (provider === 'anthropic') {
+      rawResponse = await callAnthropic(apiKey, userPrompt);
     } else {
-      rawResponse = await callOpenAI(llmApiKey, userPrompt);
+      rawResponse = await callOpenAI(apiKey, userPrompt);
     }
 
     // Parse the JSON response: strip any markdown fences if present

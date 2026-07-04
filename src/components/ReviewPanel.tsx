@@ -109,10 +109,10 @@ function getDemoQuestions(): SurveyQuestion[] {
 }
 
 export default function ReviewPanel({ draft, onUpdate, onNext, onBack }: ReviewPanelProps) {
-  const { settings, hasApiKey } = useSettings();
+  const { settings } = useSettings();
   const { buildDocumentContext } = useDocumentStore();
   const isDemo = isDemoMode();
-  const canGenerate = isDemo || hasApiKey;
+  const canGenerate = true; // Server-side AI key — always available for authenticated users
   const [addingCustom, setAddingCustom] = useState(false);
   const [customText, setCustomText] = useState('');
   const [customType, setCustomType] = useState<QuestionType>('open');
@@ -156,8 +156,6 @@ export default function ReviewPanel({ draft, onUpdate, onNext, onBack }: ReviewP
             intention: draft.intention,
             objective: draft.objective,
             agencyContext: combinedContext || undefined,
-            llmProvider: settings.llmProvider,
-            llmApiKey: settings.llmApiKey,
           }),
         });
         const data = await res.json();

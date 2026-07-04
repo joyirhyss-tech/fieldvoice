@@ -5,6 +5,8 @@ import Image from 'next/image';
 import { useStaffStore } from '@/lib/useStaffStore';
 import { LoggedInUser, StaffMember } from '@/lib/types';
 import { getRoleConfig } from '@/lib/roles';
+import { createClient } from '@/lib/supabase/client';
+import { createOrganization, updateProfileOrg } from '@/lib/supabase/mutations';
 
 interface StartConnectCardProps {
   onConnect: (user: LoggedInUser) => void;
@@ -14,12 +16,22 @@ interface StartConnectCardProps {
   onQuickSignIn?: () => void;
 }
 
-type Step = 'landing' | 'name-entry' | 'pin-setup' | 'pin-entry';
+type Step = 'landing' | 'email-entry' | 'check-email' | 'org-setup' | 'name-entry' | 'pin-setup' | 'pin-entry';
 
 export default function StartConnectCard({ onConnect, demoMode, liveAdmin, onEnableDemo, onQuickSignIn }: StartConnectCardProps) {
   const prefill = demoMode || liveAdmin;
   const [step, setStep] = useState<Step>(prefill ? 'name-entry' : 'landing');
   const { staff, setPin, findByName } = useStaffStore();
+
+  // Email auth state
+  const [email, setEmail] = useState('');
+  const [emailError, setEmailError] = useState('');
+  const [emailSending, setEmailSending] = useState(false);
+
+  // Org setup state
+  const [orgName, setOrgName] = useState('');
+  const [orgSetupError, setOrgSetupError] = useState('');
+  const [orgCreating, setOrgCreating] = useState(false);
 
   // Name entry state — pre-filled in demo/liveAdmin mode
   const [firstName, setFirstName] = useState(demoMode ? 'Lauralani' : liveAdmin ? 'Admin' : '');
@@ -36,13 +48,141 @@ export default function StartConnectCard({ onConnect, demoMode, liveAdmin, onEna
   const pinRefs = [useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null)];
   const confirmRefs = [useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null)];
 
-  // Handle name submission
+  // Check for existing Supabase auth session on mount (handles magic link redirect)
+  useEffect(() => {
+    if (prefill) return; // Skip in demo/admin mode
+
+    const supabase = createClient();
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (session?.user) {
+        handleAuthenticatedUser(session.user.id, session.user.email || '');
+      }
+    });
+
+    // Listen for auth state changes (magic link callback)
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.user) {
+        handleAuthenticatedUser(session.user.id, session.user.email || '');
+      }
+    });
+
+    return () => subscription.unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // After Supabase auth, bridge to LoggedInUser
+  const handleAuthenticatedUser = async (userId: string, userEmail: string) => {
+    const supabase = createClient();
+
+    // Check if profile exists — cast result to avoid RLS-typed `never`
+    const { data } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .single();
+
+    const profile = data as { org_id: string | null; name: string; role: string } | null;
+
+    if (profile && profile.org_id) {
+      // Existing user with org — go straight to dashboard
+      onConnect({
+        staffId: userId,
+        name: profile.name || userEmail.split('@')[0],
+        role: (profile.role as LoggedInUser['role']) || 'ed',
+        sessionCreatedAt: new Date().toISOString(),
+      });
+    } else if (profile && !profile.org_id) {
+      // Profile exists but no org — show org setup
+      setStep('org-setup');
+    } else {
+      // No profile at all — show org setup (profile will be created by DB trigger)
+      setStep('org-setup');
+    }
+  };
+
+  // Send magic link
+  const handleEmailSubmit = async () => {
+    if (!email.trim() || !email.includes('@')) {
+      setEmailError('Please enter a valid email address.');
+      return;
+    }
+    setEmailSending(true);
+    setEmailError('');
+
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.auth.signInWithOtp({
+        email: email.trim(),
+        options: {
+          emailRedirectTo: window.location.origin,
+        },
+      });
+
+      if (error) {
+        setEmailError(error.message);
+        setEmailSending(false);
+        return;
+      }
+
+      setStep('check-email');
+    } catch {
+      setEmailError('Something went wrong. Please try again.');
+    } finally {
+      setEmailSending(false);
+    }
+  };
+
+  // Create organization
+  const handleOrgSetup = async () => {
+    if (!orgName.trim()) {
+      setOrgSetupError('Please enter your organization name.');
+      return;
+    }
+    setOrgCreating(true);
+    setOrgSetupError('');
+
+    try {
+      const supabase = createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        setOrgSetupError('Authentication expired. Please sign in again.');
+        setStep('landing');
+        return;
+      }
+
+      // Create organization
+      const slug = orgName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const orgId = await createOrganization(supabase, orgName.trim(), slug);
+
+      if (!orgId) {
+        setOrgSetupError('Could not create organization. Please try again.');
+        setOrgCreating(false);
+        return;
+      }
+
+      // Update profile with org_id and default ED role
+      await updateProfileOrg(supabase, user.id, orgId, 'ed');
+
+      // Connect to dashboard
+      onConnect({
+        staffId: user.id,
+        name: user.email?.split('@')[0] || 'Admin',
+        role: 'ed',
+        sessionCreatedAt: new Date().toISOString(),
+      });
+    } catch {
+      setOrgSetupError('Something went wrong. Please try again.');
+    } finally {
+      setOrgCreating(false);
+    }
+  };
+
+  // Handle name submission (demo/PIN flow)
   const handleNameSubmit = () => {
     if (!firstName.trim() || !lastName.trim()) {
       setNameError('Please enter both first and last name.');
       return;
     }
-    // Live admin bypass — no staff lookup needed, go straight to workspace
     if (liveAdmin) {
       onConnect({
         staffId: 'admin',
@@ -84,7 +224,6 @@ export default function StartConnectCard({ onConnect, demoMode, liveAdmin, onEna
     }
   };
 
-  // Handle backspace in PIN fields
   const handlePinKeyDown = (index: number, e: React.KeyboardEvent, digits: string[], setDigits: (d: string[]) => void, refs: React.RefObject<HTMLInputElement | null>[]) => {
     if (e.key === 'Backspace' && !digits[index] && index > 0) {
       refs[index - 1].current?.focus();
@@ -94,7 +233,6 @@ export default function StartConnectCard({ onConnect, demoMode, liveAdmin, onEna
     }
   };
 
-  // Auto-focus first PIN input when entering PIN screens
   useEffect(() => {
     if (step === 'pin-setup' || step === 'pin-entry') {
       setTimeout(() => pinRefs[0].current?.focus(), 100);
@@ -102,7 +240,6 @@ export default function StartConnectCard({ onConnect, demoMode, liveAdmin, onEna
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
 
-  // Handle PIN setup completion — save PIN, then redirect to pin-entry to confirm
   const handlePinSetup = () => {
     if (!matchedMember) return;
     const pin = pinDigits.join('');
@@ -119,19 +256,13 @@ export default function StartConnectCard({ onConnect, demoMode, liveAdmin, onEna
       return;
     }
 
-    // Save PIN to staff record
     setPin(matchedMember.id, pin);
-
-    // Update local matchedMember so pin-entry screen can verify
     setMatchedMember({ ...matchedMember, pin });
-
-    // Reset PIN digits and go to pin-entry for first sign-in
     setPinDigits(['', '', '', '']);
     setPinError('');
     setStep('pin-entry');
   };
 
-  // Handle PIN entry (returning user)
   const handlePinEntry = () => {
     if (!matchedMember) return;
     const pin = pinDigits.join('');
@@ -155,7 +286,6 @@ export default function StartConnectCard({ onConnect, demoMode, liveAdmin, onEna
     });
   };
 
-  // Shared PIN input row renderer
   const renderPinInputs = (digits: string[], setDigits: (d: string[]) => void, refs: React.RefObject<HTMLInputElement | null>[], label: string) => (
     <div>
       <label className="block text-xs font-semibold uppercase tracking-wider text-text-muted mb-2 text-center">
@@ -180,7 +310,7 @@ export default function StartConnectCard({ onConnect, demoMode, liveAdmin, onEna
     </div>
   );
 
-  // ── Step 1: Landing ───────────────────────────────────────
+  // ── Step: Landing ────────────────────────────────────────
   if (step === 'landing') {
     return (
       <div className="flex min-h-screen items-center justify-center bg-bg-deep">
@@ -202,7 +332,7 @@ export default function StartConnectCard({ onConnect, demoMode, liveAdmin, onEna
             Turns feedback into themes, themes into shared action, and shared action into trust.
           </p>
           <button
-            onClick={onQuickSignIn || (() => setStep('name-entry'))}
+            onClick={onQuickSignIn || (() => setStep('email-entry'))}
             className="btn-gold w-full max-w-xs mx-auto py-3.5 px-8 rounded-lg text-sm block"
           >
             Sign In
@@ -223,7 +353,142 @@ export default function StartConnectCard({ onConnect, demoMode, liveAdmin, onEna
     );
   }
 
-  // ── Step 2: Name Entry ────────────────────────────────────
+  // ── Step: Email Entry (magic link) ───────────────────────
+  if (step === 'email-entry') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-bg-deep p-4">
+        <div className="card-surface max-w-md w-full overflow-hidden">
+          <div className="px-6 py-5 border-b border-border-subtle text-center">
+            <h1 className="text-lg font-bold text-text-primary mb-1">Sign in to FieldVoices</h1>
+            <p className="text-xs text-text-muted">We&apos;ll send you a magic link — no password needed</p>
+          </div>
+
+          <div className="p-6 space-y-4">
+            <div>
+              <label htmlFor="email" className="block text-xs font-semibold uppercase tracking-wider text-text-muted mb-2">
+                Email Address
+              </label>
+              <input
+                id="email"
+                type="email"
+                value={email}
+                onChange={(e) => { setEmail(e.target.value); setEmailError(''); }}
+                onKeyDown={(e) => { if (e.key === 'Enter') handleEmailSubmit(); }}
+                placeholder="you@yourorg.org"
+                className="input-navy w-full px-4 py-3 text-sm"
+                autoFocus
+                autoComplete="email"
+              />
+            </div>
+
+            {emailError && (
+              <div className="rounded-lg bg-alert-rose/10 border border-alert-rose/20 p-3">
+                <p className="text-xs text-alert-rose">{emailError}</p>
+              </div>
+            )}
+
+            <div className="flex gap-3 pt-2">
+              <button
+                onClick={() => { setStep('landing'); setEmail(''); setEmailError(''); }}
+                className="px-4 py-2.5 text-xs text-text-muted hover:text-text-primary transition-colors"
+              >
+                &larr; Back
+              </button>
+              <button
+                onClick={handleEmailSubmit}
+                disabled={!email.trim() || emailSending}
+                className="btn-gold flex-1 py-2.5 rounded-lg text-sm disabled:opacity-30 disabled:cursor-not-allowed"
+              >
+                {emailSending ? 'Sending...' : 'Send Magic Link'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ── Step: Check Email ────────────────────────────────────
+  if (step === 'check-email') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-bg-deep p-4">
+        <div className="card-surface max-w-md w-full overflow-hidden">
+          <div className="px-6 py-8 text-center space-y-4">
+            <div className="w-16 h-16 mx-auto rounded-full bg-gold-500/10 border border-gold-500/20 flex items-center justify-center">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-gold-400">
+                <rect x="2" y="4" width="20" height="16" rx="2" />
+                <path d="M22 7l-10 7L2 7" />
+              </svg>
+            </div>
+            <h1 className="text-lg font-bold text-text-primary">Check your email</h1>
+            <p className="text-sm text-text-secondary max-w-sm mx-auto">
+              We sent a magic link to <span className="text-text-primary font-medium">{email}</span>.
+              Click the link in the email to sign in.
+            </p>
+            <p className="text-xs text-text-muted">
+              Didn&apos;t get it? Check your spam folder, or try again.
+            </p>
+            <div className="flex gap-3 justify-center pt-2">
+              <button
+                onClick={() => { setStep('email-entry'); setEmailError(''); }}
+                className="px-5 py-2 rounded-lg text-sm border border-border-subtle text-text-secondary hover:text-gold-400 hover:border-gold-500/40 transition-all"
+              >
+                Try again
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ── Step: Org Setup (first-time user) ────────────────────
+  if (step === 'org-setup') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-bg-deep p-4">
+        <div className="card-surface max-w-md w-full overflow-hidden">
+          <div className="px-6 py-5 border-b border-border-subtle text-center">
+            <h1 className="text-lg font-bold text-text-primary mb-1">Set up your organization</h1>
+            <p className="text-xs text-text-muted">Just one thing to get started</p>
+          </div>
+
+          <div className="p-6 space-y-4">
+            <div>
+              <label htmlFor="org-name" className="block text-xs font-semibold uppercase tracking-wider text-text-muted mb-2">
+                Organization Name
+              </label>
+              <input
+                id="org-name"
+                type="text"
+                value={orgName}
+                onChange={(e) => { setOrgName(e.target.value); setOrgSetupError(''); }}
+                onKeyDown={(e) => { if (e.key === 'Enter') handleOrgSetup(); }}
+                placeholder="Your nonprofit name"
+                className="input-navy w-full px-4 py-3 text-sm"
+                autoFocus
+              />
+            </div>
+
+            {orgSetupError && (
+              <div className="rounded-lg bg-alert-rose/10 border border-alert-rose/20 p-3">
+                <p className="text-xs text-alert-rose">{orgSetupError}</p>
+              </div>
+            )}
+
+            <button
+              onClick={handleOrgSetup}
+              disabled={!orgName.trim() || orgCreating}
+              className="btn-gold w-full py-2.5 rounded-lg text-sm disabled:opacity-30 disabled:cursor-not-allowed"
+            >
+              {orgCreating ? 'Creating...' : 'Get Started'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ── Step: Name Entry (demo/PIN mode) ─────────────────────
   if (step === 'name-entry') {
     return (
       <div className="flex min-h-screen items-center justify-center bg-bg-deep p-4">
@@ -301,7 +566,7 @@ export default function StartConnectCard({ onConnect, demoMode, liveAdmin, onEna
     );
   }
 
-  // ── Step 3: PIN Setup (first-time user) ───────────────────
+  // ── Step: PIN Setup (first-time user) ─────────────────────
   if (step === 'pin-setup' && matchedMember) {
     const pinComplete = pinDigits.every((d) => d !== '');
     const confirmComplete = confirmDigits.every((d) => d !== '');
@@ -352,7 +617,7 @@ export default function StartConnectCard({ onConnect, demoMode, liveAdmin, onEna
     );
   }
 
-  // ── Step 4: PIN Entry (returning user) ────────────────────
+  // ── Step: PIN Entry (returning user) ──────────────────────
   if (step === 'pin-entry' && matchedMember) {
     const pinComplete = pinDigits.every((d) => d !== '');
     const role = getRoleConfig(matchedMember.role);
